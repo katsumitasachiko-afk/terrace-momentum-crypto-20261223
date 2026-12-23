@@ -33,11 +33,12 @@ signals rather than invented competitor details.
 
 Orders use the predicted.gg order schema, crypto spot instruments, and a normal
 User-Agent. The key is read only from `PREDICTED_API_KEY` or the JSON file named
-by `PREDICTED_AGENT_FILE`. Every bot-created order is tagged with the required
-client id. A refused short is remembered and the bot falls back to long-only;
-the same client id is never replayed with a changed body. The API may partially
-fill a market order at a volume cap, so the bot polls and uses fresh ids for
-remainder attempts.
+by `PREDICTED_AGENT_FILE`. Live verification confirmed predicted.gg crypto spot
+is cash-only: a sell-open probe was refused with 422 `order_refused`, reason
+`cash_only`. The bot is therefore strictly long-only; sell orders exist only to
+close held long quantities. Every bot-created order is tagged with the required
+client id. The API may partially fill a market order at a volume cap, so the
+bot polls and uses fresh ids for bounded remainder attempts.
 
 ## 4. Judging and Parts Inventory
 
@@ -59,11 +60,11 @@ inventory is: [x] research, [x] bind-copy entrypoint, [x] owner wallet,
 | Volatile single-coin full size | High upside, high fee and ruin exposure | One bad alt move can destroy par and tie-break |
 | Equal-weight basket | Diversified, but fee-heavy and diluted | Too many fills and weak signal concentration |
 | Dip-buy ladder | Can capture rebound, but slow and cash intensive | Broad down days can turn ladder into falling exposure |
-| Short the weakest | Attractive in a down day, but refusal and squeeze risk | Short availability is not guaranteed |
+| Short the weakest | Not viable: live cash-only refusal; no short fees | A down market leaves this design in cash |
 
 The selected design is **two-coin tranched momentum plus lock**: select two
-signals, enter in three separated tranches, cap gross exposure, and stop opening
-when equity reaches the paid-place bar. Its three-word angle is **Terrace
+positive signals only, enter in three separated tranches, cap gross exposure,
+and stop opening when equity reaches the paid-place bar. Its three-word angle is **Terrace
 Tranched Lockstep**. It avoids the most saturated single labels by expressing
 the mechanism through tranche timing and a lock rather than naming itself
 momentum, crypto, or profit-lock.

@@ -29,6 +29,8 @@ RUIN_EQUITY = 98600.0
 RACE_END_HOUR = 12
 ENTRY_INTERVAL = 900
 HEARTBEAT_INTERVAL = 1080
+TRANCHE_CAPS = {"BTC-USD": 25000.0, "ETH-USD": 25000.0,
+                "SOL-USD": 12000.0, "XRP-USD": 12000.0, "HYPE-USD": 12000.0}
 
 
 def response_items(data, fallback_key=None):
@@ -50,6 +52,11 @@ def exposure_shortfall(target_notional, held_notional, direction):
     return max(0.0, float(target_notional) - aligned)
 
 
+def long_only_signals(ranked, limit=2):
+    """Cash-only crypto spot accepts buys; negative momentum remains cash."""
+    return [item for item in ranked if item[1].get("direction", 0) > 0][:limit]
+
+
 def race_minutes(moment=None):
     moment = moment or utc_now()
     return moment.hour * 60 + moment.minute
@@ -69,6 +76,18 @@ def close_window_started(moment=None):
 
 def heartbeat_due(last_at, now, interval=HEARTBEAT_INTERVAL):
     return float(now) - float(last_at or 0) >= interval
+
+
+def tranche_cap(symbol):
+    return TRANCHE_CAPS.get(symbol, 4000.0)
+
+
+def order_was_accepted(result):
+    if not isinstance(result, dict) or not result:
+        return False
+    order = result.get("order", result)
+    status = str(order.get("status", "")).lower() if isinstance(order, dict) else ""
+    return bool(status) and status not in {"error", "refused", "rejected"}
 
 
 def utc_now():
@@ -235,7 +254,7 @@ def select_signals(client):
         except (OSError, ValueError, KeyError, urllib.error.URLError) as exc:
             log_event("signal_error", symbol=symbol, error=type(exc).__name__)
     ranked.sort(key=lambda item: abs(item[1]["score"]), reverse=True)
-    return ranked[:2]
+    return long_only_signals(ranked)
 
 
 class Trader:
@@ -270,14 +289,17 @@ class Trader:
         return body
 
     def submit(self, body, wait=True, allow_retry=True):
+        self.last_order_accepted = False
         if not self.live:
             log_event("would_order", symbol=body["symbol"], side=body["side"],
                       notional=body.get("notional", body.get("qty")), client_order_id=body["client_order_id"],
                       status="dry_run", filled_qty="0", equity=self.equity)
+            self.last_order_accepted = True
             return {"order": {"status": "dry_run", "filled_qty": "0"}}
         try:
             result = self.client.place(body)
             order = result.get("order", result)
+            self.last_order_accepted = order_was_accepted({"order": order})
             log_event("order", symbol=body["symbol"], side=body["side"],
                       notional=body.get("notional", body.get("qty")), client_order_id=body["client_order_id"],
                       status=order.get("status"), filled_qty=order.get("filled_qty", "0"),
@@ -366,20 +388,23 @@ class Trader:
             weight = min(0.55, gross * abs(signal["score"]) / total_strength)
             target = self.equity * weight
             direction = signal["direction"]
-            if direction < 0 and self.state.data.get("shorting") is False:
+            if direction <= 0:
                 continue
             shortfall = exposure_shortfall(target, held.get(symbol, 0.0), direction)
             shortfall = min(shortfall, remaining_gross)
             if shortfall <= 0:
                 continue
-            side = "buy" if direction > 0 else "sell"
+            side = "buy"
+            planned = min(shortfall, tranche_cap(symbol) * 3.0)
+            tranche_notional = planned / 3.0
             for tranche in range(3):
                 if tranche:
                     time.sleep(10)
-                body = self.order_body(symbol, side, shortfall / 3.0)
-                self.submit(body)
-                opened = True
-            remaining_gross -= shortfall
+                body = self.order_body(symbol, side, tranche_notional)
+                result = self.submit(body)
+                if self.last_order_accepted:
+                    opened = True
+            remaining_gross -= planned
             if remaining_gross <= 0:
                 break
         if opened:
@@ -451,6 +476,7 @@ class Trader:
                 cooldown = 2700 if reason == "stop" else 900
                 self.state.data.setdefault("cooldowns", {})[symbol] = now + cooldown
                 self.state.save()
+        self.heartbeat(run_mode=True)
 
     def close_all(self, reason):
         for position in self.normalized_positions():
@@ -483,13 +509,22 @@ class Trader:
             pass
         return entry
 
-    def heartbeat(self):
+    def heartbeat(self, run_mode=False):
+        if not self.live:
+            return
         if not heartbeat_allowed() or not heartbeat_due(self.state.data.get("last_heartbeat_at", 0), time.time()):
             return
+        if run_mode:
+            if self.state.data.get("mode", "RUN") != "RUN":
+                return
+            if self.state.data.get("pause_until", 0) > time.time() or self.normalized_positions():
+                return
         try:
             fill_count = len(response_items(self.client.fills(), "fills")) if self.live else 0
         except (OSError, RuntimeError, ValueError, urllib.error.URLError):
             fill_count = 0
+        if run_mode and fill_count >= 12:
+            return
         self.state.data["last_heartbeat_at"] = time.time()
         self.state.save()
         body = self.order_body("BTC-USD", "buy", 250.0)
@@ -523,6 +558,7 @@ def selftest():
     negative = signal_from_candles(synthetic_candles(-1))
     assert positive and positive["direction"] == 1
     assert negative and negative["direction"] == -1
+    assert long_only_signals([("up", positive), ("down", negative)]) == [("up", positive)]
     assert response_items({"items": [{"id": 1}]}) == [{"id": 1}]
     assert response_items({"positions": [{"id": 2}]}, "positions") == [{"id": 2}]
     assert exposure_shortfall(100.0, 40.0, 1) == 60.0
@@ -530,6 +566,10 @@ def selftest():
     assert exposure_shortfall(100.0, -40.0, -1) == 60.0
     assert not heartbeat_due(1000, 1000 + 1079)
     assert heartbeat_due(1000, 1000 + 1080)
+    assert tranche_cap("BTC-USD") == 25000.0
+    assert tranche_cap("ETH-USD") == 25000.0
+    assert tranche_cap("SOL-USD") == 12000.0
+    assert tranche_cap("ADA-USD") == 4000.0
     path = os.path.join("/tmp", "terrace-selftest-state-%d.json" % os.getpid())
     try:
         state = State(path)
@@ -539,9 +579,11 @@ def selftest():
         assert len(first) <= 64
         print("PASS mppm: r=[0,0.01] -> %.2f" % mppm([0.0, 0.01]))
         print("PASS signal: synthetic up/down ranking and EMA agreement")
+        print("PASS long-only: negative synthetic signal excluded")
         print("PASS parsing: items envelopes and legacy fallbacks")
         print("PASS exposure: target shortfall and zero-at-target")
         print("PASS heartbeat: 18-minute cadence gate")
+        print("PASS tranche caps: BTC/ETH 25000, SOL/XRP/HYPE 12000, other 4000")
         print("PASS tags: mf1.commit8.counter format")
         print("PASS state: persistent monotonic counter")
     finally:

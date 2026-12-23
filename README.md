@@ -7,11 +7,13 @@
 ## Strategy
 
 The bot ranks 5-minute momentum across 12 crypto spot candidates using
-one-hour and four-hour returns, realized volatility, and EMA direction. The
-best two agreeing signals receive weighted exposure in three 20-second-spaced
+one-hour and four-hour returns, realized volatility, and EMA direction. Live
+verification confirmed predicted.gg crypto spot is cash-only, so only the best
+two positive signals receive weighted exposure in three 10-second-spaced
 tranches. Stops, take profits, a drawdown pause, and a 101150 equity profit lock
-control the downside. Once locked, only tiny tagged BTC heartbeat round-trips
-are permitted to preserve the fill gate.
+control the downside. While LOCKED, or while RUN is flat with fewer than 12
+fills, tiny tagged BTC heartbeat round-trips preserve the fill gate; heartbeats
+never run while a position is open.
 
 ## Run
 
@@ -34,7 +36,7 @@ Live mode reads `PREDICTED_API_KEY` or `PREDICTED_AGENT_FILE`, requires
 | Equity <= 99150 | Close all, pause 30 minutes, resume at 42% gross |
 | Equity <= 98600 after prior breach | Close all and remain LOCKED heartbeat-only |
 | 11:45Z or later | No new opens |
-| 11:52Z or later | Close all; heartbeat only if fills are below 10 |
+| 11:52Z or later | Close all; heartbeat has already stopped at 11:50Z |
 
 ## Verification
 
